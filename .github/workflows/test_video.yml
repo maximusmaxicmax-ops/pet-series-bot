@@ -1,0 +1,48 @@
+name: test_video
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      AGNES_API_KEY: ${{ secrets.VIDEO_API_KEY }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      CHAT: ${{ secrets.ALLOWED_CHAT_ID }}
+    steps:
+      - name: Start the video server
+        run: |
+          nohup npx --yes free-short-video > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://localhost:8765/ && break
+            sleep 3
+          done
+          tail -n 20 server.log
+      - name: Make one clip
+        run: |
+          curl -s -X POST http://localhost:8765/api/config -F "api_key=$AGNES_API_KEY" || true
+          RESP=$(curl -s -X POST http://localhost:8765/api/tasks/simple \
+            -F "prompt=Ultra realistic video: a shy golden retriever puppy hides behind a sofa and peeks out at a vacuum cleaner in a bright living room, natural light, handheld camera" \
+            -F "mode=t2v" -F "duration=8" \
+            -F "video_width=1280" -F "video_height=720" -F "video_size=720P")
+          echo "$RESP" | cut -c1-400
+          ID=$(echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('task_id') or d.get('id') or (d.get('data') or {}).get('task_id') or (d.get('data') or {}).get('id') or '')")
+          echo "task id: $ID"
+          test -n "$ID"
+          for i in $(seq 1 80); do
+            S=$(curl -s http://localhost:8765/api/tasks/$ID)
+            echo "$S" | cut -c1-200
+            echo "$S" | grep -q '"status": *"completed"' && break
+            echo "$S" | grep -qi '"status": *"failed"' && break
+            sleep 15
+          done
+          curl -s -o clip.mp4 http://localhost:8765/api/video/$ID
+          ls -la clip.mp4
+      - name: Send to Telegram
+        if: always()
+        run: |
+          if [ -s clip.mp4 ]; then
+            curl -s -F chat_id="$CHAT" -F video=@clip.mp4 -F caption="בדיקת וידאו" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo" | cut -c1-200
+          else
+            curl -s -d chat_id="$CHAT" --data-urlencode text="הבדיקה לא הפיקה סרטון. תסתכל בלוג של ההרצה ב-GitHub." "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" | cut -c1-100
+          fi
