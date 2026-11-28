@@ -11,15 +11,20 @@ script message, so a button press carries everything the bot needs.
 import datetime
 import json
 import os
+import re
 import sys
+import urllib.error
 import urllib.request
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 ALLOWED = os.environ.get("ALLOWED_CHAT_ID", "").strip()
-API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-MODEL = os.environ.get("MODEL", "claude-sonnet-5-5")
+# The secret keeps the name ANTHROPIC_API_KEY so the workflow files need no change,
+# but it holds a free Google Gemini key.
+API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY", "")
+MODEL = os.environ.get("MODEL", "gemini-flash-latest")
 STORE_URL = os.environ.get("STORE_URL", "").strip()
-MAX_TOKENS = 1500
+MAX_TOKENS = 4000
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
 MAX_PER_RUN = 5
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -50,14 +55,33 @@ def tg(method, **params):
     return http_json("https://api.telegram.org/bot%s/%s" % (TOKEN, method), params)
 
 
-def claude(system, user):
-    r = http_json(
-        "https://api.anthropic.com/v1/messages",
-        {"model": MODEL, "max_tokens": MAX_TOKENS, "system": system,
-         "messages": [{"role": "user", "content": user}]},
-        {"x-api-key": API_KEY, "anthropic-version": "2023-06-01"},
-    )
-    return "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text").strip()
+def find_flash():
+    """Pick the newest stable Gemini Flash model this key can use."""
+    r = http_json(GEMINI + "?pageSize=200", None, {"x-goog-api-key": API_KEY})
+    names = [m["name"].split("/")[-1] for m in r.get("models", [])
+             if "generateContent" in m.get("supportedGenerationMethods", [])]
+    flash = sorted(n for n in names if re.fullmatch(r"gemini-[\d.]+-flash", n))
+    if not flash:
+        raise RuntimeError("no flash model")
+    return flash[-1]
+
+
+def llm(system, user):
+    body = {"systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user}]}],
+            "generationConfig": {"maxOutputTokens": MAX_TOKENS}}
+    head = {"x-goog-api-key": API_KEY}
+    try:
+        r = http_json("%s/%s:generateContent" % (GEMINI, MODEL), body, head)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        r = http_json("%s/%s:generateContent" % (GEMINI, find_flash()), body, head)
+    cands = r.get("candidates") or []
+    if not cands:
+        raise RuntimeError("blocked")
+    parts = cands[0].get("content", {}).get("parts", [])
+    return "".join(p.get("text", "") for p in parts).strip()
 
 
 def bible():
@@ -69,7 +93,7 @@ def write_episode(idea, again=False):
     user = "רעיון לפרק: " + idea
     if again:
         user += "\nכתוב גרסה שונה לגמרי מהקודמת."
-    text = claude(bible() + "\n" + FORMAT, user)
+    text = llm(bible() + "\n" + FORMAT, user)
     return ("רעיון: %s\n\n%s" % (idea, text))[:3800]
 
 
@@ -147,7 +171,7 @@ def daily():
     if not ALLOWED:
         sys.exit("ALLOWED_CHAT_ID is not set")
     today = datetime.date.today().isoformat()
-    idea = claude(bible(), "הצע רעיון אחד לפרק של היום (%s). משפט אחד בלבד, בלי כותרת ובלי הסבר." % today)
+    idea = llm(bible(),"הצע רעיון אחד לפרק של היום (%s). משפט אחד בלבד, בלי כותרת ובלי הסבר." % today)
     send_episode(ALLOWED, idea.splitlines()[0][:300])
 
 
