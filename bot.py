@@ -16,11 +16,13 @@ import sys
 import urllib.error
 import urllib.request
 
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
-ALLOWED = os.environ.get("ALLOWED_CHAT_ID", "").strip()
+# A pasted secret may carry newlines or extra text. Keep only what belongs.
+_m = re.search(r"\d{6,}:[A-Za-z0-9_-]{30,}", os.environ.get("TELEGRAM_TOKEN", ""))
+TOKEN = _m.group(0) if _m else ""
+ALLOWED = re.sub(r"\s+", "", os.environ.get("ALLOWED_CHAT_ID", ""))
 # The secret keeps the name ANTHROPIC_API_KEY so the workflow files need no change,
 # but it holds a free Google Gemini key.
-API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY", "")
+API_KEY = re.sub(r"\s+", "", os.environ.get("GEMINI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY", ""))
 MODEL = os.environ.get("MODEL", "gemini-flash-latest")
 STORE_URL = os.environ.get("STORE_URL", "").strip()
 MAX_TOKENS = 4000
