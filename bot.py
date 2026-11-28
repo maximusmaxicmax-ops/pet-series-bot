@@ -160,8 +160,11 @@ def handle(update):
         except Exception:
             pass
         text = cb["message"].get("text", "")
-        tg("editMessageReplyMarkup", chat_id=chat_id,
-           message_id=cb["message"]["message_id"], reply_markup={"inline_keyboard": []})
+        try:  # already removed by an earlier press: harmless
+            tg("editMessageReplyMarkup", chat_id=chat_id,
+               message_id=cb["message"]["message_id"], reply_markup={"inline_keyboard": []})
+        except Exception:
+            pass
         if cb.get("data") == "ok":
             tg("sendMessage", chat_id=chat_id, text=publish_pack(text))
         elif cb.get("data") == "redo":
