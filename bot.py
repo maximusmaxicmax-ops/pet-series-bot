@@ -153,6 +153,21 @@ def handle(update):
     send_episode(chat_id, text[:300])
 
 
+def describe(e):
+    """Error kind plus the server's own message (HTTP code and reason), with secrets masked."""
+    text = type(e).__name__
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            body = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            body = ""
+        text += " %s %s" % (e.code, body)
+    for secret in (API_KEY, TOKEN):
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
 def poll():
     updates = tg("getUpdates", timeout=0,
                  allowed_updates=["message", "callback_query"]).get("result", [])
@@ -163,10 +178,10 @@ def poll():
     for u in updates[:MAX_PER_RUN]:
         try:
             handle(u)
-        except Exception as e:  # report the kind of error only, never details
+        except Exception as e:
             chat = (u.get("callback_query", {}).get("message", {}) or u.get("message", {})).get("chat", {}).get("id")
             if chat and str(chat) == ALLOWED:
-                tg("sendMessage", chat_id=chat, text="משהו נכשל: %s" % type(e).__name__)
+                tg("sendMessage", chat_id=chat, text="משהו נכשל: %s" % describe(e))
 
 
 def daily():
