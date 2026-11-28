@@ -32,16 +32,18 @@ MAX_PER_RUN = 5
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 FORMAT = """
-כתוב רק בעברית, טקסט פשוט, בלי markdown ובלי כוכביות. פורמט מדויק:
-כותרת: <כותרת קצרה ומצחיקה>
-תסריט:
-<דמות>: <משפט>
-(8 עד 10 שורות, 30 עד 45 שניות, פאנץ' בסוף)
-סצנות:
-- <תיאור חזותי קצר של סצנה>
-(3 סצנות)
-תיאור ליוטיוב: <שתי שורות>
-האשטגים: <5 האשטגים>
+Write the episode in English, plain text, no markdown and no asterisks. Exact format:
+TITLE: <short funny title>
+SCRIPT:
+<Character>: <one line>
+(8 to 10 lines, 30 to 45 seconds, punchline at the end. Use only the names Pistachio, Queenie, Radio)
+SCENES:
+- <short visual description of a scene, realistic, camera and lighting>
+(3 scenes)
+DESCRIPTION: <two lines for YouTube, English>
+HASHTAGS: <5 hashtags, English>
+תרגום לעברית:
+<a short Hebrew translation of the script lines, one line per script line, so the owner can approve it>
 """
 
 
@@ -112,9 +114,9 @@ def bible():
 
 
 def write_episode(idea, again=False):
-    user = "רעיון לפרק: " + idea
+    user = "Episode idea (may be in Hebrew): " + idea
     if again:
-        user += "\nכתוב גרסה שונה לגמרי מהקודמת."
+        user += "\nWrite a completely different version from the previous one."
     text = llm(bible() + "\n" + FORMAT, user)
     return ("רעיון: %s\n\n%s" % (idea, text))[:3800]
 
@@ -132,9 +134,10 @@ def idea_from(text):
 
 
 def publish_pack(text):
-    footer = "\n\nלפרסום ביוטיוב: הוסף את התיאור וההאשטגים. "
+    text = text.split("\nתרגום לעברית")[0].rstrip()  # the Hebrew part is for approval only
+    footer = "\n\nFor YouTube: add the description and hashtags. "
     if STORE_URL:
-        footer += "קישור לחנות שלנו: %s (גילוי נאות: זו החנות שלנו)" % STORE_URL
+        footer += "Our store: %s (disclosure: this is our own store)" % STORE_URL
     return ("אושר. חבילת פרסום:\n\n" + text)[:3800 - len(footer)] + footer
 
 
@@ -214,7 +217,7 @@ def daily():
     if not ALLOWED:
         sys.exit("ALLOWED_CHAT_ID is not set")
     today = datetime.date.today().isoformat()
-    idea = llm(bible(),"הצע רעיון אחד לפרק של היום (%s). משפט אחד בלבד, בלי כותרת ובלי הסבר." % today)
+    idea = llm(bible(), "Suggest one idea for today's episode (%s). One sentence only, no title, no explanation." % today)
     send_episode(ALLOWED, idea.splitlines()[0][:300])
 
 
