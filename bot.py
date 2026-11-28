@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -57,15 +58,18 @@ def tg(method, **params):
     return http_json("https://api.telegram.org/bot%s/%s" % (TOKEN, method), params)
 
 
-def find_flash():
-    """Pick the newest stable Gemini Flash model this key can use."""
-    r = http_json(GEMINI + "?pageSize=200", None, {"x-goog-api-key": API_KEY})
+def models_to_try():
+    """The chosen model first, then other stable Flash models, newest first."""
+    yield MODEL
+    yield "gemini-flash-lite-latest"
+    try:
+        r = http_json(GEMINI + "?pageSize=200", None, {"x-goog-api-key": API_KEY})
+    except Exception:
+        return
     names = [m["name"].split("/")[-1] for m in r.get("models", [])
              if "generateContent" in m.get("supportedGenerationMethods", [])]
-    flash = sorted(n for n in names if re.fullmatch(r"gemini-[\d.]+-flash", n))
-    if not flash:
-        raise RuntimeError("no flash model")
-    return flash[-1]
+    for n in sorted((n for n in names if re.fullmatch(r"gemini-[\d.]+-flash(-lite)?", n)), reverse=True):
+        yield n
 
 
 def llm(system, user):
@@ -73,12 +77,28 @@ def llm(system, user):
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {"maxOutputTokens": MAX_TOKENS}}
     head = {"x-goog-api-key": API_KEY}
-    try:
-        r = http_json("%s/%s:generateContent" % (GEMINI, MODEL), body, head)
-    except urllib.error.HTTPError as e:
-        if e.code != 404:
-            raise
-        r = http_json("%s/%s:generateContent" % (GEMINI, find_flash()), body, head)
+    r, last, tried = None, None, set()
+    for model in models_to_try():
+        if model in tried:
+            continue
+        tried.add(model)
+        if len(tried) > 4:
+            break
+        for attempt in range(2):
+            try:
+                r = http_json("%s/%s:generateContent" % (GEMINI, model), body, head)
+                break
+            except urllib.error.HTTPError as e:
+                last = e
+                if e.code not in (404, 429, 500, 503):
+                    raise
+                if e.code == 404:
+                    break  # unknown model: go to the next one
+                time.sleep(3)  # busy: wait and retry once, then try another model
+        if r is not None:
+            break
+    if r is None:
+        raise last or RuntimeError("no model answered")
     cands = r.get("candidates") or []
     if not cands:
         raise RuntimeError("blocked")
@@ -135,7 +155,10 @@ def handle(update):
     if str(chat_id) != ALLOWED:
         return
     if cb:
-        tg("answerCallbackQuery", callback_query_id=cb["id"])
+        try:  # Telegram only accepts this for a few seconds; a late press must still be handled
+            tg("answerCallbackQuery", callback_query_id=cb["id"])
+        except Exception:
+            pass
         text = cb["message"].get("text", "")
         tg("editMessageReplyMarkup", chat_id=chat_id,
            message_id=cb["message"]["message_id"], reply_markup={"inline_keyboard": []})
