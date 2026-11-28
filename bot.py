@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Telegram bot for the pet comedy series.
+
+Stateless: runs from GitHub Actions, no server. Uses only the standard library.
+  python3 bot.py poll    answer new Telegram messages and button presses
+  python3 bot.py daily   propose a new episode on its own
+
+State lives in the Telegram chat itself: the idea is the first line of every
+script message, so a button press carries everything the bot needs.
+"""
+import datetime
+import json
+import os
+import sys
+import urllib.request
+
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+ALLOWED = os.environ.get("ALLOWED_CHAT_ID", "").strip()
+API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+MODEL = os.environ.get("MODEL", "claude-sonnet-5-5")
+STORE_URL = os.environ.get("STORE_URL", "").strip()
+MAX_TOKENS = 1500
+MAX_PER_RUN = 5
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+FORMAT = """
+כתוב רק בעברית, טקסט פשוט, בלי markdown ובלי כוכביות. פורמט מדויק:
+כותרת: <כותרת קצרה ומצחיקה>
+תסריט:
+<דמות>: <משפט>
+(8 עד 10 שורות, 30 עד 45 שניות, פאנץ' בסוף)
+סצנות:
+- <תיאור חזותי קצר של סצנה>
+(3 סצנות)
+תיאור ליוטיוב: <שתי שורות>
+האשטגים: <5 האשטגים>
+"""
+
+
+def http_json(url, payload=None, headers=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers or {})
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode())
+
+
+def tg(method, **params):
+    return http_json("https://api.telegram.org/bot%s/%s" % (TOKEN, method), params)
+
+
+def claude(system, user):
+    r = http_json(
+        "https://api.anthropic.com/v1/messages",
+        {"model": MODEL, "max_tokens": MAX_TOKENS, "system": system,
+         "messages": [{"role": "user", "content": user}]},
+        {"x-api-key": API_KEY, "anthropic-version": "2023-06-01"},
+    )
+    return "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text").strip()
+
+
+def bible():
+    with open(os.path.join(HERE, "series.md"), encoding="utf-8") as f:
+        return f.read()
+
+
+def write_episode(idea, again=False):
+    user = "רעיון לפרק: " + idea
+    if again:
+        user += "\nכתוב גרסה שונה לגמרי מהקודמת."
+    text = claude(bible() + "\n" + FORMAT, user)
+    return ("רעיון: %s\n\n%s" % (idea, text))[:3800]
+
+
+def send_episode(chat_id, idea, again=False):
+    tg("sendMessage", chat_id=chat_id, text=write_episode(idea, again),
+       reply_markup={"inline_keyboard": [[
+           {"text": "אשר", "callback_data": "ok"},
+           {"text": "גרסה אחרת", "callback_data": "redo"}]]})
+
+
+def idea_from(text):
+    first = (text or "").split("\n", 1)[0]
+    return first[len("רעיון: "):] if first.startswith("רעיון: ") else first
+
+
+def publish_pack(text):
+    footer = "\n\nלפרסום ביוטיוב: הוסף את התיאור וההאשטגים. "
+    if STORE_URL:
+        footer += "קישור לחנות שלנו: %s (גילוי נאות: זו החנות שלנו)" % STORE_URL
+    return ("אושר. חבילת פרסום:\n\n" + text)[:3800 - len(footer)] + footer
+
+
+HELP = ("שלח לי רעיון לפרק במשפט אחד ואכתוב תסריט לאישור.\n"
+        "כל בוקר אציע גם רעיון בעצמי.")
+
+
+def handle(update):
+    cb = update.get("callback_query")
+    msg = update.get("message")
+    chat_id = (cb["message"]["chat"]["id"] if cb else msg["chat"]["id"]) if (cb or msg) else None
+    if chat_id is None:
+        return
+    if not ALLOWED:
+        tg("sendMessage", chat_id=chat_id,
+           text="מזהה הצ'אט שלך: %s\nשמור אותו כ-ALLOWED_CHAT_ID ב-Secrets של GitHub." % chat_id)
+        return
+    if str(chat_id) != ALLOWED:
+        return
+    if cb:
+        tg("answerCallbackQuery", callback_query_id=cb["id"])
+        text = cb["message"].get("text", "")
+        tg("editMessageReplyMarkup", chat_id=chat_id,
+           message_id=cb["message"]["message_id"], reply_markup={"inline_keyboard": []})
+        if cb.get("data") == "ok":
+            tg("sendMessage", chat_id=chat_id, text=publish_pack(text))
+        elif cb.get("data") == "redo":
+            send_episode(chat_id, idea_from(text), again=True)
+        return
+    text = (msg.get("text") or "").strip()
+    if not text:
+        return
+    if text.startswith("/"):
+        tg("sendMessage", chat_id=chat_id, text=HELP)
+        return
+    send_episode(chat_id, text[:300])
+
+
+def poll():
+    updates = tg("getUpdates", timeout=0,
+                 allowed_updates=["message", "callback_query"]).get("result", [])
+    if not updates:
+        return
+    # Confirm first: at most once, so a crash never repeats a paid call.
+    tg("getUpdates", offset=max(u["update_id"] for u in updates) + 1, limit=1, timeout=0)
+    for u in updates[:MAX_PER_RUN]:
+        try:
+            handle(u)
+        except Exception as e:  # report the kind of error only, never details
+            chat = (u.get("callback_query", {}).get("message", {}) or u.get("message", {})).get("chat", {}).get("id")
+            if chat and str(chat) == ALLOWED:
+                tg("sendMessage", chat_id=chat, text="משהו נכשל: %s" % type(e).__name__)
+
+
+def daily():
+    if not ALLOWED:
+        sys.exit("ALLOWED_CHAT_ID is not set")
+    today = datetime.date.today().isoformat()
+    idea = claude(bible(), "הצע רעיון אחד לפרק של היום (%s). משפט אחד בלבד, בלי כותרת ובלי הסבר." % today)
+    send_episode(ALLOWED, idea.splitlines()[0][:300])
+
+
+def main():
+    if not TOKEN:
+        sys.exit("TELEGRAM_TOKEN is not set")
+    mode = sys.argv[1] if len(sys.argv) > 1 else "poll"
+    daily() if mode == "daily" else poll()
+
+
+if __name__ == "__main__":
+    main()
