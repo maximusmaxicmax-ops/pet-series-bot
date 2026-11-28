@@ -25,23 +25,26 @@ jobs:
             -F "prompt=Ultra realistic video: a shy golden retriever puppy hides behind a sofa and peeks out at a vacuum cleaner in a bright living room, natural light, handheld camera" \
             -F "mode=t2v" -F "duration=8" \
             -F "video_width=1280" -F "video_height=720" -F "video_size=720P")
-          echo "$RESP" | cut -c1-400
-          ID=$(echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('task_id') or d.get('id') or (d.get('data') or {}).get('task_id') or (d.get('data') or {}).get('id') or '')")
+          ID=$(echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('task_id') or '')")
           echo "task id: $ID"
           test -n "$ID"
           for i in $(seq 1 80); do
             S=$(curl -s http://localhost:8765/api/tasks/$ID)
-            echo "$S" | cut -c1-200
             echo "$S" | grep -q '"status": *"completed"' && break
             echo "$S" | grep -qi '"status": *"failed"' && break
             sleep 15
           done
+          echo "=== FINAL STATUS ==="
+          echo "$S" | python3 -c "import sys,json; d=json.load(sys.stdin); [print(k,'=',str(v)[:300]) for k,v in d.items()]" || echo "$S"
+          echo "=== SERVER LOG ==="
+          tail -n 40 server.log
           curl -s -o clip.mp4 http://localhost:8765/api/video/$ID
           ls -la clip.mp4
       - name: Send to Telegram
         if: always()
         run: |
-          if [ -s clip.mp4 ]; then
+          SIZE=$(stat -c %s clip.mp4 2>/dev/null || echo 0)
+          if [ "$SIZE" -gt 100000 ]; then
             curl -s -F chat_id="$CHAT" -F video=@clip.mp4 -F caption="בדיקת וידאו" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo" | cut -c1-200
           else
             curl -s -d chat_id="$CHAT" --data-urlencode text="הבדיקה לא הפיקה סרטון. תסתכל בלוג של ההרצה ב-GitHub." "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" | cut -c1-100
