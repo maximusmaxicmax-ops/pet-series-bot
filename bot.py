@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -47,12 +48,12 @@ HASHTAGS: <5 hashtags, English>
 """
 
 
-def http_json(url, payload=None, headers=None):
+def http_json(url, payload=None, headers=None, timeout=60):
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers or {})
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
 
 
@@ -80,15 +81,18 @@ def llm(system, user):
             "generationConfig": {"maxOutputTokens": MAX_TOKENS}}
     head = {"x-goog-api-key": API_KEY}
     r, last, tried = None, None, set()
+    start = time.time()
     for model in models_to_try():
         if model in tried:
             continue
         tried.add(model)
-        if len(tried) > 4:
+        if len(tried) > 4 or time.time() - start > 170:
             break
         for attempt in range(2):
+            if time.time() - start > 170:
+                break
             try:
-                r = http_json("%s/%s:generateContent" % (GEMINI, model), body, head)
+                r = http_json("%s/%s:generateContent" % (GEMINI, model), body, head, timeout=80)
                 break
             except urllib.error.HTTPError as e:
                 last = e
@@ -97,6 +101,9 @@ def llm(system, user):
                 if e.code == 404:
                     break  # unknown model: go to the next one
                 time.sleep(3)  # busy: wait and retry once, then try another model
+            except (TimeoutError, socket.timeout, urllib.error.URLError) as e:
+                last = e  # slow or unreachable: try again, then another model
+                time.sleep(2)
         if r is not None:
             break
     if r is None:
