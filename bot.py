@@ -148,6 +148,21 @@ def publish_pack(text):
     return ("אושר. חבילת פרסום:\n\n" + text)[:3800 - len(footer)] + footer
 
 
+def start_video(text):
+    """Ask GitHub to run the video workflow for an approved script."""
+    repo, gh = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
+    if not (repo and gh):
+        return False
+    script = text.split("\nתרגום לעברית")[0].strip()[:60000]
+    req = urllib.request.Request(
+        "https://api.github.com/repos/%s/actions/workflows/video.yml/dispatches" % repo,
+        data=json.dumps({"ref": "main", "inputs": {"script": script}}).encode(),
+        headers={"Authorization": "Bearer " + gh, "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=30).read()
+    return True
+
+
 HELP = ("שלח לי רעיון לפרק במשפט אחד ואכתוב תסריט לאישור.\n"
         "כל בוקר אציע גם רעיון בעצמי.")
 
@@ -177,6 +192,12 @@ def handle(update):
             pass
         if cb.get("data") == "ok":
             tg("sendMessage", chat_id=chat_id, text=publish_pack(text))
+            try:
+                if start_video(text):
+                    tg("sendMessage", chat_id=chat_id,
+                       text="התחלתי להפיק סרטון. זה לוקח בין כמה דקות לכמה שעות, ואשלח אותו לכאן.")
+            except Exception as e:
+                tg("sendMessage", chat_id=chat_id, text="לא הצלחתי להתחיל הפקת סרטון: %s" % describe(e))
         elif cb.get("data") == "redo":
             send_episode(chat_id, idea_from(text), again=True)
         return
