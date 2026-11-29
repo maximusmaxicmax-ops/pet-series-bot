@@ -1,0 +1,26 @@
+name: video
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "Approved episode script"
+        required: true
+concurrency:
+  group: video
+  cancel-in-progress: false
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      SCRIPT: ${{ inputs.script }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      ALLOWED_CHAT_ID: ${{ secrets.ALLOWED_CHAT_ID }}
+      GEMINI_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      AGNES_API_KEY: ${{ secrets.VIDEO_API_KEY }}
+      STORE_URL: ${{ secrets.STORE_URL }}
+      DEADLINE_MIN: "240"
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --break-system-packages edge-tts
+      - run: python3 make_video.py
