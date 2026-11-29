@@ -22,5 +22,6 @@ jobs:
       DEADLINE_MIN: "240"
     steps:
       - uses: actions/checkout@v4
-      - run: pip install --break-system-packages edge-tts
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: pip install --break-system-packages edge-tts || pip install edge-tts
       - run: python3 make_video.py
