@@ -20,7 +20,8 @@ import textwrap
 import time
 import urllib.request
 
-TOKEN = re.sub(r"\s+", "", os.environ.get("TELEGRAM_TOKEN", ""))
+_m = re.search(r"\d{6,}:[A-Za-z0-9_-]{30,}", os.environ.get("TELEGRAM_TOKEN", ""))
+TOKEN = _m.group(0) if _m else ""
 CHAT = re.sub(r"\s+", "", os.environ.get("ALLOWED_CHAT_ID", ""))
 GEMINI_KEY = re.sub(r"\s+", "", os.environ.get("GEMINI_API_KEY", ""))
 AGNES_KEY = re.sub(r"\s+", "", os.environ.get("AGNES_API_KEY", ""))
