@@ -5,7 +5,7 @@ Order of preference for the pictures:
   1. real AI video clips from the free Agnes service (waits for its queue, up to DEADLINE_MIN)
   2. realistic stills from Gemini (best effort)
   3. plain colour cards, so an episode is always produced
-Voices (English, one per character) come from edge-tts. Subtitles are burned in.
+Voices (English, one per character): Gemini TTS, falling back to edge-tts. Subtitles only if SUBTITLES=1.
 The result is sent to the Telegram chat.
 """
 import base64
@@ -27,6 +27,7 @@ GEMINI_KEY = re.sub(r"\s+", "", os.environ.get("GEMINI_API_KEY", ""))
 AGNES_KEY = re.sub(r"\s+", "", os.environ.get("AGNES_API_KEY", ""))
 STORE_URL = os.environ.get("STORE_URL", "").strip()
 SCRIPT = os.environ.get("SCRIPT", "")
+SUBTITLES = os.environ.get("SUBTITLES", "") == "1"
 DEADLINE_MIN = float(os.environ.get("DEADLINE_MIN", "240"))
 USE_AGNES = os.environ.get("NO_AGNES", "") == "" and bool(AGNES_KEY)
 WORK = os.environ.get("WORK_DIR", "work")
@@ -80,12 +81,67 @@ def duration(path):
     return float(out.strip())
 
 
-def tts(name, text, out_wav):
+GEM_VOICES = {
+    "pistachio": ("Enceladus", "in a soft, shy, nervous, apologetic voice, a little shaky"),
+    "queenie": ("Gacrux", "in a haughty, smug, dramatic voice, like a spoiled queen"),
+    "radio": ("Puck", "in a loud, excited, squawky, cheeky voice"),
+}
+GEM_DEFAULT = ("Kore", "in a warm, lively, natural voice")
+TTS_MODELS = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]
+_gem_dead = False
+
+
+def gemini_tts(name, text, out_wav):
+    """Natural, expressive voice from Gemini (free key). Raises on any failure."""
+    voice, style = GEM_VOICES.get(name.lower(), GEM_DEFAULT)
+    body = {"contents": [{"parts": [{"text": "Say %s: %s" % (style, text)}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    last = None
+    for attempt in range(4):
+        for model in TTS_MODELS[:1]:
+            url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model
+            req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={
+                "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    data = json.loads(r.read())
+                part = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+                pcm = out_wav[:-4] + ".pcm"
+                with open(pcm, "wb") as f:
+                    f.write(base64.b64decode(part))
+                run(["ffmpeg", "-y", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", pcm,
+                     "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", out_wav])
+                return
+            except Exception as e:
+                last = e
+                code = getattr(e, "code", 0)
+                log("gemini tts try", attempt + 1, repr(e)[:150])
+                if code in (400, 403, 404):
+                    raise
+                time.sleep(20 if code == 429 else 5)
+    raise last
+
+
+def edge_tts(name, text, out_wav):
     voice, rate, pitch = VOICES.get(name.lower(), DEFAULT_VOICE)
     mp3 = out_wav[:-4] + ".mp3"
     run([sys.executable, "-m", "edge_tts", "--voice", voice, "--rate=" + rate, "--pitch=" + pitch,
          "--text", text, "--write-media", mp3])
     run(["ffmpeg", "-y", "-i", mp3, "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", out_wav])
+
+
+def tts(name, text, out_wav):
+    global _gem_dead
+    if GEMINI_KEY and not _gem_dead and os.environ.get("NO_GEMINI_TTS", "") == "":
+        try:
+            gemini_tts(name, text, out_wav)
+            if duration(out_wav) > 0.3:
+                return
+        except Exception as e:
+            log("gemini tts failed, using edge-tts:", repr(e)[:150])
+            _gem_dead = True
+    edge_tts(name, text, out_wav)
 
 
 def build_audio(lines):
@@ -266,14 +322,18 @@ def assemble(clips, audio, timeline, total, out_path):
             f.write("file '%s'\n" % os.path.abspath(c))
     font = pick_font()
     filters = []
-    for i, (a, b, name, text) in enumerate(timeline):
-        tf = os.path.join(WORK, "sub%02d.txt" % i)
-        with open(tf, "w", encoding="utf-8") as f:
-            f.write("\n".join(textwrap.wrap(text, 24)))
+    for i, (a, b, name, text) in enumerate(timeline if SUBTITLES else []):
         fpart = "fontfile=%s:" % font if font else ""
-        filters.append("drawtext=%stextfile=%s:fontcolor=white:fontsize=46:line_spacing=8:"
-                       "box=1:boxcolor=black@0.55:boxborderw=18:x=(w-text_w)/2:y=h-text_h-260:"
-                       "enable='between(t,%.2f,%.2f)'" % (fpart, tf, a, b + GAP / 2))
+        lines = textwrap.wrap(text, 24) or [""]
+        n = len(lines)
+        for j, line in enumerate(lines):
+            tf = os.path.join(WORK, "sub%02d_%d.txt" % (i, j))
+            with open(tf, "w", encoding="utf-8") as f:
+                f.write(line.replace("\n", " ").replace("\r", " "))
+            y = "h-260-%d" % ((n - j) * 62)
+            filters.append("drawtext=%stextfile=%s:fontcolor=white:fontsize=46:"
+                           "box=1:boxcolor=black@0.55:boxborderw=12:x=(w-text_w)/2:y=%s:"
+                           "enable='between(t,%.2f,%.2f)'" % (fpart, tf, y, a, b + GAP / 2))
     vf = ",".join(filters) if filters else "null"
     run(["ffmpeg", "-y", "-stream_loop", "-1", "-f", "concat", "-safe", "0", "-i", listing,
          "-i", audio, "-t", "%.2f" % (total + 0.4), "-vf", vf,
