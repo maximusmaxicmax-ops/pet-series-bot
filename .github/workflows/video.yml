@@ -18,6 +18,7 @@ jobs:
       ALLOWED_CHAT_ID: ${{ secrets.ALLOWED_CHAT_ID }}
       GEMINI_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       AGNES_API_KEY: ${{ secrets.VIDEO_API_KEY }}
+      FAL_KEY: ${{ secrets.FAL_KEY }}
       STORE_URL: ${{ secrets.STORE_URL }}
       DEADLINE_MIN: "240"
     steps:
