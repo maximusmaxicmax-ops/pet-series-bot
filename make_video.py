@@ -18,6 +18,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import urllib.error
 import urllib.request
 
 _m = re.search(r"\d{6,}:[A-Za-z0-9_-]{30,}", os.environ.get("TELEGRAM_TOKEN", ""))
@@ -29,6 +30,9 @@ STORE_URL = os.environ.get("STORE_URL", "").strip()
 SCRIPT = os.environ.get("SCRIPT", "")
 SUBTITLES = os.environ.get("SUBTITLES", "") == "1"
 DEADLINE_MIN = float(os.environ.get("DEADLINE_MIN", "240"))
+FAL_KEY = re.sub(r"\s+", "", os.environ.get("FAL_KEY", ""))
+FAL_MODEL = os.environ.get("FAL_MODEL", "fal-ai/veo3.1/fast")
+MAX_FAL_SCENES = int(os.environ.get("MAX_FAL_SCENES", "6"))
 USE_AGNES = os.environ.get("NO_AGNES", "") == "" and bool(AGNES_KEY)
 WORK = os.environ.get("WORK_DIR", "work")
 BASE = "http://localhost:8765"
@@ -231,6 +235,57 @@ def agnes_scene(prompt, dur, out_path, deadline):
     return False
 
 
+CHARS = {
+    "pistachio": "Pistachio is a small shy golden-cream puppy with floppy light-brown ears, big worried dark eyes and a green collar.",
+    "queenie": "Queenie is a fluffy gray Persian cat with white cheeks, half-closed smug eyes and a tiny gold crown.",
+    "radio": "Radio is a small green parrot with a red-orange crest and blue wing tips.",
+}
+
+
+def char_notes(scene):
+    low = scene.lower()
+    return " ".join(v for k, v in CHARS.items() if k in low)
+
+
+def fal_call(method, url, body=None, timeout=60):
+    req = urllib.request.Request(url, method=method, headers={
+        "Authorization": "Key " + FAL_KEY, "Content-Type": "application/json"},
+        data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def fal_scene(prompt, per, out_path):
+    """One real video clip from fal.ai (paid, per second). Returns False on any problem."""
+    dur = "4s" if per <= 4.5 else "6s" if per <= 6.5 else "8s"
+    try:
+        r = fal_call("POST", "https://queue.fal.run/" + FAL_MODEL,
+                     {"prompt": prompt, "duration": dur, "aspect_ratio": "9:16",
+                      "resolution": "720p", "generate_audio": False})
+        status_url, result_url = r["status_url"], r["response_url"]
+        log("fal request", r.get("request_id"), dur)
+        end = time.time() + 20 * 60
+        while time.time() < end:
+            time.sleep(10)
+            st = fal_call("GET", status_url)
+            if st.get("status") == "COMPLETED":
+                break
+        else:
+            log("fal timeout")
+            return False
+        res = fal_call("GET", result_url)
+        url = res["video"]["url"]
+        with urllib.request.urlopen(url, timeout=120) as r2, open(out_path, "wb") as f:
+            f.write(r2.read())
+        return os.path.getsize(out_path) > 100000
+    except urllib.error.HTTPError as e:
+        log("fal http error", e.code, e.read().decode()[:300])
+        return False
+    except Exception as e:
+        log("fal error:", repr(e)[:300])
+        return False
+
+
 def gemini_image(prompt, out_path):
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent"
     body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
@@ -250,7 +305,7 @@ def gemini_image(prompt, out_path):
 def norm_clip(src, out, dur):
     """Any clip to a vertical 720x1280 clip."""
     run(["ffmpeg", "-y", "-i", src, "-t", str(dur), "-an",
-         "-vf", "scale=-2:%d,crop=%d:%d,fps=%d,setsar=1" % (H, W, H, FPS),
+         "-vf", "scale=-2:%d,crop=%d:%d,fps=%d,setsar=1,tpad=stop_mode=clone:stop_duration=%d" % (H, W, H, FPS, int(dur) + 1),
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", out])
 
 
@@ -274,6 +329,7 @@ def make_pictures(scenes, total):
     per = max(4.0, total / n)
     clips, used = [], set()
     deadline = time.time() + DEADLINE_MIN * 60
+    fal_ok = True
     agnes_ok = USE_AGNES and agnes_start()
     if USE_AGNES and not agnes_ok:
         log("agnes server did not start")
@@ -282,7 +338,16 @@ def make_pictures(scenes, total):
         raw = os.path.join(WORK, "raw%02d.mp4" % i)
         style = " Ultra realistic, natural light, vertical framing, no text, no subtitles."
         done = False
-        if agnes_ok and time.time() < deadline:
+        if FAL_KEY and fal_ok and i < MAX_FAL_SCENES:
+            fp = ("%s %s Photorealistic cinematic video, natural motion, the animals clearly move and act. "
+                  "Vertical framing, no text, no subtitles, no speech." % (scene, char_notes(scene)))
+            if fal_scene(fp, per, raw):
+                norm_clip(raw, out, per)
+                used.add("video")
+                done = True
+            else:
+                fal_ok = False
+        if not done and agnes_ok and time.time() < deadline:
             if agnes_scene(scene + style, pick_duration(per), raw, deadline):
                 norm_clip(raw, out, pick_duration(per))
                 used.add("video")
